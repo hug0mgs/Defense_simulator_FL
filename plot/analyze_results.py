@@ -31,7 +31,8 @@ METRIC_LABELS = {"mta": "MTA (%)", "asr": "ASR (%)"}
 DEFENSE_LABELS = dict(zip(DEFENSES, ("FedAvg", "Mediana", "Trimmed Mean", "Multi-Krum", "Weak DP")))
 ATTACK_LABELS = dict(zip(ATTACKS, ("Sem ataque", "Simple", "Scaled", "DBA")))
 # EIXO X: textos por tipo de gráfico.
-X_LABELS = {"curves": "Rodada", "bars": "Defesa", "heatmaps": "Defesa",
+X_LABELS = {"curves": "Rodada", "comparison": "Rodada", "diagnostics": "Rodada",
+            "bars": "Defesa", "heatmaps": "Defesa",
             "tradeoff": "ASR médio (%) — menor é melhor"}
 # EIXO Y: curvas/barras usam METRIC_LABELS; os demais usam estes textos.
 Y_LABELS = {"heatmaps": "Ataque", "tradeoff": "MTA médio (%) — maior é melhor"}
@@ -42,6 +43,8 @@ BAR_Y_LIMITS = (0, 105)
 TRADEOFF_LIMITS = (-3, 103)
 # TÍTULOS: campos entre chaves são preenchidos automaticamente.
 TITLES = {
+    "comparison": "{dataset} · {attack} · {metric} · {count}/5 defesas{partial}",
+    "diagnostics": "{dataset} · {attack} · {defense}\n{detail}{partial}",
     "curves": "{dataset} · {attack} · {defense} · {metric}{partial}",
     "bars": "{dataset} · {attack} · {metric} · rodadas {window} (DP temporal)",
     "heatmaps": "{dataset} · {metric} · rodadas {window} · — = sem resultado",
@@ -57,6 +60,15 @@ FIGURE_SIZE = (8, 5)
 FIGURE_DPI = 300
 FIGURE_FORMATS = ("png", "pdf")
 COLORS = dict(zip(DEFENSES, ("#2166ac", "#d6604d", "#4d9221", "#762a83", "#e08214")))
+GROUP_LABELS = {1: "Maliciosos", 0: "Honestos"}
+GROUP_COLORS = {1: "#d6604d", 0: "#2166ac"}
+DIAGNOSTIC_LABELS = {
+    "multikrum": ("Exclusão de clientes", "Clientes descartados (%)"),
+    "trimmed_mean": ("Recorte de coordenadas por grupo", "Coordenadas descartadas do grupo (%)"),
+    "median": ("Origem dos valores da mediana", "Participação nas coordenadas agregadas (%)"),
+    "weak_dp": ("Atenuação pelo recorte, antes do ruído", "Atenuação média (%)"),
+    "fedavg": ("ASR de referência, sem filtragem", "ASR (%)"),
+}
 # FIM DA PERSONALIZAÇÃO
 # ============================================================================
 PATTERN = re.compile(r"exp_(Cifar10_iid|Cifar10_dir05|Cifar10_dir01)_(none|simple|scaled|dba)_(fedavg|median|trimmed_mean|multikrum|weak_dp)\.csv$")
@@ -161,6 +173,110 @@ def plot_curves(frames, directory, attack_window=None, *, rounds):
             ax.legend(fontsize=LEGEND_FONT_SIZE)
             fig.tight_layout()
             save_figure(fig, directory, f"curves_{dataset}_{attack}_{defense}_{metric}")
+
+
+def shade_attack(ax, window, attack, rounds):
+    if window is not None and attack != 'none' and window[0] + 1 <= rounds:
+        ax.axvspan(window[0] + 1, min(window[1] + 1, rounds), color='gray', alpha=0.12)
+
+
+def plot_comparison(frames, directory, window, rounds):
+    for dataset, attack in sorted({key[:2] for key in frames}):
+        selected = [(d, frames[(dataset, attack, d)]) for d in DEFENSES if (dataset, attack, d) in frames]
+        partial = any(set(frame['round']) != set(range(rounds + 1)) for _, frame in selected)
+        for metric in ('mta', 'asr'):
+            fig, ax = plt.subplots(figsize=FIGURE_SIZE)
+            for defense, frame in selected:
+                ax.plot(frame['round'], frame[metric] * 100, color=COLORS[defense], label=DEFENSE_LABELS[defense])
+            title = TITLES['comparison'].format(dataset=LABELS[dataset], attack=ATTACK_LABELS[attack],
+                       metric=METRIC_LABELS[metric], count=len(selected), partial=' · parcial' if partial else '')
+            style_axes(ax, X_LABELS['comparison'], METRIC_LABELS[metric], title)
+            ax.set(xlim=CURVE_X_LIMITS or (0, rounds), ylim=METRIC_Y_LIMITS)
+            shade_attack(ax, window, attack, rounds)
+            ax.grid(alpha=0.25)
+            ax.legend(fontsize=LEGEND_FONT_SIZE)
+            fig.tight_layout()
+            save_figure(fig, directory, f'comparison_{dataset}_{attack}_{metric}')
+
+
+def read_diagnostics(path, defense, rounds):
+    frame = pd.read_csv(path)
+    specific = {'multikrum': 'selected', 'trimmed_mean': 'discarded_coordinates',
+                'median': 'median_coordinates', 'weak_dp': 'clip_factor'}[defense]
+    required = ['round', 'attack_round', 'client_id', 'is_malicious', 'attack_active', 'num_parameters', specific]
+    if frame.empty or not set(required).issubset(frame.columns):
+        raise ValueError('Diagnóstico vazio ou sem as colunas necessárias.')
+    frame = frame[required].apply(pd.to_numeric, errors='raise')
+    if not np.isfinite(frame.to_numpy()).all():
+        raise ValueError('Diagnóstico com valores ausentes ou não finitos.')
+    integers = required[:-1] + ([] if defense == 'weak_dp' else [specific])
+    if (frame[integers] != frame[integers].astype(int)).any().any():
+        raise ValueError('IDs, rodadas e contagens devem ser inteiros.')
+    if (not frame['round'].between(1, rounds).all() or not frame.client_id.ge(0).all()
+            or not frame.num_parameters.gt(0).all() or frame.duplicated(['round', 'client_id']).any()
+            or not (frame.attack_round == frame['round'] - 1).all()
+            or not frame.is_malicious.isin([0, 1]).all() or not frame.attack_active.isin([0, 1]).all()
+            or not frame.attack_active.le(frame.is_malicious).all()):
+        raise ValueError('IDs, rodadas, grupos ou duplicações inválidos no diagnóstico.')
+    if defense in ('multikrum', 'weak_dp'):
+        if not frame[specific].between(0, 1).all():
+            raise ValueError('Seleção/fator de recorte fora do intervalo 0–1.')
+    elif not (frame[specific].ge(0) & frame[specific].le(frame.num_parameters)).all():
+        raise ValueError('Contagem de coordenadas fora dos limites do modelo.')
+    for _, group in frame.groupby('round'):
+        if group.num_parameters.nunique() != 1:
+            raise ValueError('Modelos com contagens de parâmetros diferentes na mesma rodada.')
+        if defense == 'median' and group.median_coordinates.sum() != group.num_parameters.iloc[0]:
+            raise ValueError('As coordenadas da mediana não cobrem exatamente o modelo.')
+    return frame.sort_values(['round', 'client_id']).reset_index(drop=True)
+
+
+def summarize_diagnostics(frame, key):
+    dataset, attack, defense = key
+    rows = []
+    for round_id, received in frame.groupby('round', sort=True):
+        for malicious in (1, 0):
+            group = received[received.is_malicious == malicious]
+            numerator, denominator = np.nan, 0
+            if not group.empty:
+                if defense == 'multikrum':
+                    numerator, denominator = (1 - group.selected).sum(), len(group)
+                elif defense == 'trimmed_mean':
+                    numerator, denominator = group.discarded_coordinates.sum(), group.num_parameters.sum()
+                elif defense == 'median':
+                    numerator, denominator = group.median_coordinates.sum(), received.num_parameters.iloc[0]
+                else:
+                    numerator, denominator = (1 - group.clip_factor).sum(), len(group)
+            rows.append(dict(dataset=dataset, attack=attack, defense=defense, round=int(round_id),
+                             group=GROUP_LABELS[malicious], numerator=numerator, denominator=denominator,
+                             value_percent=100 * numerator / denominator if denominator else np.nan))
+    return pd.DataFrame(rows)
+
+
+def plot_diagnostics(frames, summaries, directory, window, rounds):
+    for key, frame in frames.items():
+        dataset, attack, defense = key
+        if defense != 'fedavg' and key not in summaries:
+            continue
+        fig, ax = plt.subplots(figsize=FIGURE_SIZE)
+        if defense == 'fedavg':
+            ax.plot(frame['round'], frame.asr * 100, color=COLORS[defense], label=DEFENSE_LABELS[defense])
+        else:
+            for malicious, label in GROUP_LABELS.items():
+                values = summaries[key]
+                group = values[values.group == label]
+                ax.plot(group['round'], group.value_percent, color=GROUP_COLORS[malicious], label=label)
+        detail, ylabel = DIAGNOSTIC_LABELS[defense]
+        partial = set(frame['round']) != set(range(rounds + 1))
+        title = TITLES['diagnostics'].format(dataset=LABELS[dataset], attack=ATTACK_LABELS[attack],
+                    defense=DEFENSE_LABELS[defense], detail=detail, partial=' · parcial' if partial else '')
+        style_axes(ax, X_LABELS['diagnostics'], ylabel, title)
+        ax.set(xlim=CURVE_X_LIMITS or (0, rounds), ylim=METRIC_Y_LIMITS)
+        shade_attack(ax, window, attack, rounds)
+        ax.grid(alpha=0.25)
+        ax.legend(fontsize=LEGEND_FONT_SIZE)
+        fig.tight_layout()
+        save_figure(fig, directory, f'diagnostics_{dataset}_{attack}_{defense}')
 
 
 def plot_bars(summary, directory):
@@ -281,7 +397,7 @@ def analyze(input_dir, output, plots, include_partial=False, rounds=None, last_n
     input_dir, output = Path(input_dir), Path(output)
     source = input_dir / "csv" if (input_dir / "csv").is_dir() else input_dir
     files = sorted(source.glob("exp_*.csv"))
-    frames, issues = {}, []
+    frames, issues, metric_paths = {}, [], {}
     manifest = None
     if (input_dir / "manifest.json").is_file():
         manifest = json.loads((input_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -312,12 +428,31 @@ def analyze(input_dir, output, plots, include_partial=False, rounds=None, last_n
                 issues.append(f"{path.name}: execução parcial; excluída da tabela final.")
                 if include_partial:
                     frames[key] = frame
+                    metric_paths[key] = path
             else:
                 frames[key] = frame
+                metric_paths[key] = path
         except (ValueError, OSError, pd.errors.ParserError) as exc:
             issues.append(f"{path.name}: rejeitado — {exc}")
     complete = {key: frame for key, frame in frames.items() if set(frame["round"]) == expected_rounds}
     output.mkdir(parents=True, exist_ok=True)
+    diagnostics = {}
+    if 'diagnostics' in plots:
+        for key, frame in frames.items():
+            if key[2] == 'fedavg':
+                continue
+            path = metric_paths[key].parent / 'defense_diagnostics.csv'
+            try:
+                observed = read_diagnostics(path, key[2], rounds)
+                last_observed = int(frame['round'].max())
+                observed = observed[observed['round'] <= last_observed]
+                if set(observed['round']) != set(range(1, last_observed + 1)):
+                    raise ValueError('Diagnóstico não cobre todas as agregações avaliadas.')
+                diagnostics[key] = summarize_diagnostics(observed, key)
+            except (ValueError, OSError, pd.errors.ParserError) as exc:
+                issues.append(f"{' / '.join(key)}: diagnóstico ausente/rejeitado — {exc}")
+        if diagnostics:
+            pd.concat(diagnostics.values(), ignore_index=True).to_csv(output / 'diagnostics_summary.csv', index=False)
     missing = [key for key in expected if key not in complete]
     report = ["# Qualidade dos resultados", "", f"Origem: {source.resolve()}",
               f"CSVs encontrados: {len(files)}; completos e válidos: {len(complete)}/{len(expected)}.",
@@ -327,6 +462,12 @@ def analyze(input_dir, output, plots, include_partial=False, rounds=None, last_n
                f"Janela solicitada: últimas {last_n} rodadas, limitada às rodadas de treino disponíveis (sem a avaliação inicial 0).",
                "O total vem de --rounds, do atributo global_rounds do HDF5 ou do manifesto/comando registrado. No HDF5 legado sem orçamento, cruza o histórico com os IDs do CSV; nesse caso --rounds permite informar o orçamento original se houve parada antecipada.",
                "A janela de ataque não é inferida do CSV."]
+    if 'diagnostics' in plots:
+        report += ['', '## Diagnósticos das defesas', '',
+                   f'{len(diagnostics)} diagnósticos válidos, além do ASR individual do FedAvg.',
+                   'Os grupos são as identidades configuradas como maliciosas/honestas; a atividade do ataque é registrada separadamente no CSV.',
+                   'Somente MultiKrum exclui clientes. Recorte de coordenadas, origem da mediana e atenuação não são taxas de detecção.',
+                   'As taxas usam somente uploads recebidos; grupos vazios ficam sem valor. A dispersão temporal não estima variação entre sementes.']
     (output / "validation_report.md").write_text("\n".join(report) + "\n", encoding="utf-8")
     summary = summarize(complete, rounds, last_n)
     if not summary.empty:
@@ -337,6 +478,10 @@ def analyze(input_dir, output, plots, include_partial=False, rounds=None, last_n
     window = None if manifest is None or "attack_start_round" not in manifest else (manifest["attack_start_round"], manifest["attack_end_round"])
     if "curves" in plots:
         plot_curves(frames, directory, window, rounds=rounds)
+    if 'comparison' in plots:
+        plot_comparison(frames, directory, window, rounds)
+    if 'diagnostics' in plots:
+        plot_diagnostics(frames, diagnostics, directory, window, rounds)
     if not summary.empty:
         if "bars" in plots:
             plot_bars(summary, directory)
@@ -351,7 +496,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, default=ROOT / "results")
     parser.add_argument("--output-dir", type=Path, help="Pasta das tabelas e relatório; figuras ficam sempre em plot/generated/<origem>/.")
-    parser.add_argument("--plots", nargs="+", choices=("curves", "bars", "heatmaps", "tradeoff"), default=["curves", "bars", "heatmaps", "tradeoff"])
+    parser.add_argument("--plots", nargs="+", choices=("curves", "bars", "heatmaps", "tradeoff", "comparison", "diagnostics"), default=["curves", "bars", "heatmaps", "tradeoff"],
+                        help='comparison: cinco defesas por ataque; diagnostics: diagnóstico específico de cada defesa.')
     parser.add_argument("--include-partial-curves", action="store_true", help="Permite curvas parciais; mantém essas execuções fora da tabela final.")
     parser.add_argument("--rounds", type=int, help="Sobrescreve o total de rodadas; se omitido, lê HDF5 ou manifesto/comando. Obrigatório quando não for possível identificar o total.")
     parser.add_argument("--last-n", type=int, default=10, help="Quantidade de rodadas finais no resumo (padrão: 10; mínimo: 2). Limitada às rodadas de treino disponíveis.")
