@@ -1,0 +1,13 @@
+# Dependências diretas: CIFAR-10, simulações e gráficos.
+# O pip instala as dependências transitivas automaticamente.
+torch
+torchvision
+numpy
+scikit-learn
+Pillow
+ujson
+h5py>=3.11
+pandas>=2.2
+matplotlib>=3.8
+calmsize
+cvxpy

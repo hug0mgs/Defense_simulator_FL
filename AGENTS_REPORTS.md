@@ -397,3 +397,116 @@ assim como datasets, resultados e figuras geradas. Revisados os diffs e a
 seleção de arquivos antes de cada commit, sem credenciais identificadas.
 As validações são as 27 verificações sintéticas registradas acima; nenhum
 experimento ou push foi executado nesta etapa.
+
+## 2026-12-07 — Estudo de 15 simulações com diagnósticos por defesa
+
+**Status: implementação preparada na `develop`; nenhum treino real executado.**
+
+### Protocolo e lista das simulações
+
+Todos os casos usam **Cifar10_dir01 (Dirichlet α=0.1), 20 clientes, participação
+de 100%, 20 agregações e seed 42**. São execuções independentes, com 40% de
+maliciosos, envenenamento de 50%, duas épocas locais e escala 5 no `scaled`.
+
+| Nº | Ataque | Agregação |
+| ---: | --- | --- |
+| 1 | simple | fedavg |
+| 2 | simple | median |
+| 3 | simple | trimmed_mean |
+| 4 | simple | multikrum |
+| 5 | simple | weak_dp |
+| 6 | scaled | fedavg |
+| 7 | scaled | median |
+| 8 | scaled | trimmed_mean |
+| 9 | scaled | multikrum |
+| 10 | scaled | weak_dp |
+| 11 | dba | fedavg |
+| 12 | dba | median |
+| 13 | dba | trimmed_mean |
+| 14 | dba | multikrum |
+| 15 | dba | weak_dp |
+
+`--atk attacks` seleciona os três ataques sem `none`. Adicionados `--rounds`,
+`--num-clients` e `--diagnostics`, mantendo os padrões anteriores fora da
+configuração explícita do estudo. O manifesto registra os valores efetivos.
+
+### Diagnósticos e correção das rodadas
+
+O laço FedAvg agora faz exatamente N agregações: avaliação inicial em 0 e
+avaliações após agregação em 1–N. O modelo global é sincronizado nos clientes
+antes da avaliação nativa. O checkpoint final passa a corresponder à última
+avaliação. HDF5 e manifesto identificam `post_aggregation_v1`; o HDF5 registra
+também total concluído e IDs das rodadas avaliadas. A janela do ataque continua
+com índice 0: a atualização 0 afeta a avaliação 1. Legados não são reescritos.
+
+Com `--diagnostics`, a pasta individual recebe `defense_diagnostics.csv`.
+Cada linha corresponde a um cliente recebido, com `round`, `attack_round`,
+ID, identidade maliciosa, atividade do ataque, quantidade de parâmetros e
+campos aplicáveis de seleção, contagem de coordenadas ou fator de recorte.
+Campos não aplicáveis ficam vazios. A ordem de upload é associada ao ID real;
+clientes que não enviaram atualização não entram nos denominadores.
+
+| Defesa | Gráfico e denominador |
+| --- | --- |
+| MultiKrum | Descartados de cada grupo / clientes recebidos daquele grupo. |
+| Trimmed Mean | Coordenadas descartadas de cada grupo / coordenadas recebidas daquele grupo. |
+| Mediana | Coordenadas escolhidas de cada grupo / total de parâmetros do modelo. |
+| Weak DP | Média de `1 - fator de recorte` em cada grupo, antes do ruído. |
+| FedAvg | ASR individual, como referência sem filtragem. |
+
+Os grupos são maliciosos/honestos **configurados**, não previsões da defesa;
+a atividade temporal está registrada separadamente. Esses rótulos não são
+fornecidos aos agregadores para ajudá-los a decidir. Em empates da mediana,
+o registro acompanha os índices retornados pelo próprio PyTorch: descreve a
+origem estatística escolhida, sem atribuir influência causal exclusiva.
+Somente MultiKrum exclui clientes; os demais diagnósticos não são taxas de
+detecção. Grupos vazios ficam sem valor, nunca como zero artificial.
+
+### Execução em outra máquina e gráficos
+
+Na raiz, criar `.venv`, instalar `requirements.txt` e verificar `pip check`.
+Em `dataset/`, gerar Cifar10_dir01 com `--alpha 0.1 --num-clients 20 --seed 42`.
+O roteiro completo de clone/instalação/geração está no início de
+`system/run_experiments.py`, acompanhado das interfaces PowerShell/Bash.
+O ambiente virtual, datasets, resultados e figuras geradas não são versionados.
+
+Em `system/`, usando o Python da `.venv`:
+
+```powershell
+python run_experiments.py --part 0.1 --atk attacks --rounds 20 --num-clients 20 --seed 42 --diagnostics --dry-run
+# Na máquina de destino, retirar --dry-run para iniciar os treinos.
+python ../plot/analyze_results.py --input-dir ../results/matrix_EXEMPLO --plots comparison diagnostics
+```
+
+A análise produz **21 gráficos**, em 42 arquivos PNG/PDF: MTA/ASR com cinco
+curvas por ataque, mais cinco diagnósticos por ataque. Arquivos ficam em
+`plot/generated/<origem>/`; `summary/diagnostics_summary.csv` registra taxas,
+numeradores e denominadores por grupo/rodada. O relatório informa arquivos
+ausentes ou inválidos sem impedir MTA/ASR dos dados válidos. Os controles de
+personalização permanecem no início de `plot/analyze_results.py`.
+
+Uma semente não estima variação entre execuções. O desvio temporal das tabelas
+não é intervalo de confiança. A sanidade e a eficácia real ficam para execução
+pelo usuário na máquina de destino; GPU e duração não foram avaliadas.
+
+### Validação e versionamento
+
+**62 testes locais aprovados**, com vetores, clientes fictícios, processos
+simulados e CSVs/HDF5s sintéticos. Verificados: equivalência dos agregadores
+com e sem diagnóstico, preservação do RNG incluindo ruído, empates, recorte
+zero, IDs fora de ordem, janela ativa, fórmulas por grupo, grupos vazios,
+linhas inválidas, seleção de 15 comandos e fluxo completo de 15 processos
+fictícios até os 21 gráficos. Conferidas 20 agregações exatas, avaliação após
+sincronização, intervalo não divisível e caso de uma rodada com clientes fictícios.
+
+`pip check` no ambiente local não encontrou dependências quebradas. Instalação
+nova e treinamento na outra máquina permanecem por executar pelo usuário.
+Compilação Python, `main.py --help`, prévia de 15 comandos, sintaxe PowerShell,
+sintaxe Bash e whitespace aprovados. O Bash exigiu execução fora do sandbox
+para inicializar o runtime MSYS; a verificação de sintaxe passou sem executar
+o wrapper. Nenhum experimento ou download de dataset foi iniciado.
+
+Commits locais de código: `97c9d25` (rodadas), `8a1fd33` (diagnósticos),
+`390cc29` (executor/guias) e `3dd12c1` (análise). Dependências e documentação
+compõem o quinto commit. Os quatro arquivos de teste locais ficam fora dos
+commits, conforme orientação do usuário. Nenhum push realizado.
