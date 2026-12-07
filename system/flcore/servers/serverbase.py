@@ -7,12 +7,16 @@ import time
 import random
 from utils.data_utils import read_client_data
 from utils.dlg import DLG
+from attacks import evaluate_backdoor as evaluate_backdoor_model
+from defenses import aggregate_with_defense
+from utils.experiment_paths import prepare_output_directory
 
 
 class Server(object):
     def __init__(self, args, times):
         # Set up the main attributes
         self.args = args
+        self.output_dir = prepare_output_directory(args)
         self.device = args.device
         self.dataset = args.dataset
         self.num_classes = args.num_classes
@@ -136,49 +140,52 @@ class Server(object):
             self.uploaded_weights[i] = w / tot_samples
 
     def aggregate_parameters(self):
-        assert (len(self.uploaded_models) > 0)
+        aggregate_with_defense(
+            self.args.defense_type, self.global_model,
+            self.uploaded_models, self.uploaded_weights, self.args
+        )
 
-        self.global_model = copy.deepcopy(self.uploaded_models[0])
-        for param in self.global_model.parameters():
-            param.data.zero_()
-            
-        for w, client_model in zip(self.uploaded_weights, self.uploaded_models):
-            self.add_parameters(w, client_model)
+    def evaluate_backdoor(self):
+        return evaluate_backdoor_model(
+            self.global_model, self.clients, self.args.target_label, self.device
+        )
 
     def add_parameters(self, w, client_model):
         for server_param, client_param in zip(self.global_model.parameters(), client_model.parameters()):
             server_param.data += client_param.data.clone() * w
 
     def save_global_model(self):
-        model_path = os.path.join("models", self.dataset)
+        model_path = str(prepare_output_directory(self.args))
         if not os.path.exists(model_path):
             os.makedirs(model_path)
         model_path = os.path.join(model_path, self.algorithm + "_server" + ".pt")
         torch.save(self.global_model, model_path)
 
     def load_model(self):
-        model_path = os.path.join("models", self.dataset)
+        model_path = str(prepare_output_directory(self.args))
         model_path = os.path.join(model_path, self.algorithm + "_server" + ".pt")
         assert (os.path.exists(model_path))
         self.global_model = torch.load(model_path)
 
     def model_exists(self):
-        model_path = os.path.join("models", self.dataset)
+        model_path = str(prepare_output_directory(self.args))
         model_path = os.path.join(model_path, self.algorithm + "_server" + ".pt")
         return os.path.exists(model_path)
         
     def save_results(self):
         algo = self.dataset + "_" + self.algorithm
-        result_path = "../results/"
+        result_path = str(prepare_output_directory(self.args))
         if not os.path.exists(result_path):
             os.makedirs(result_path)
 
         if (len(self.rs_test_acc)):
             algo = algo + "_" + self.goal + "_" + str(self.times)
-            file_path = result_path + "{}.h5".format(algo)
+            file_path = os.path.join(result_path, "{}.h5".format(algo))
             print("File path: " + file_path)
 
             with h5py.File(file_path, 'w') as hf:
+                hf.attrs['global_rounds'] = self.global_rounds
+                hf.attrs['eval_gap'] = self.eval_gap
                 hf.create_dataset('rs_test_acc', data=self.rs_test_acc)
                 hf.create_dataset('rs_test_auc', data=self.rs_test_auc)
                 hf.create_dataset('rs_train_loss', data=self.rs_train_loss)

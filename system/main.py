@@ -8,6 +8,7 @@ import warnings
 import numpy as np
 import torchvision
 import logging
+import random
 
 from flcore.servers.serveravg import FedAvg
 from flcore.servers.serverpFedMe import pFedMe
@@ -60,16 +61,17 @@ from flcore.trainmodel.transformer import *
 
 from utils.result_utils import average_data
 from utils.mem_utils import MemReporter
+from utils.experiment_paths import prepare_output_directory
 
 logger = logging.getLogger()
 logger.setLevel(logging.ERROR)
 
 warnings.simplefilter("ignore")
-torch.manual_seed(0)
 
 
 def run(args):
 
+    prepare_output_directory(args)
     time_list = []
     reporter = MemReporter()
     model_str = args.model
@@ -376,7 +378,8 @@ def run(args):
     
 
     # Global average
-    average_data(dataset=args.dataset, algorithm=args.algorithm, goal=args.goal, times=args.times)
+    average_data(dataset=args.dataset, algorithm=args.algorithm, goal=args.goal, times=args.times,
+                 results_dir=args.output_dir)
 
     print("All done!")
 
@@ -420,6 +423,8 @@ if __name__ == "__main__":
     parser.add_argument('-eg', "--eval_gap", type=int, default=1,
                         help="Rounds gap for evaluation")
     parser.add_argument('-sfn', "--save_folder_name", type=str, default='items')
+    parser.add_argument('--output-dir', type=str, default=None,
+                        help="Pasta individual dentro de results; se omitida, cria uma pasta única.")
     parser.add_argument('-ab', "--auto_break", type=bool, default=False)
     parser.add_argument('-dlg', "--dlg_eval", type=bool, default=False)
     parser.add_argument('-dlgg', "--dlg_gap", type=int, default=100)
@@ -431,6 +436,22 @@ if __name__ == "__main__":
                         help="Set this for text tasks. 80 for Shakespeare. 32000 for AG_News and SogouNews.")
     parser.add_argument('-ml', "--max_len", type=int, default=200)
     parser.add_argument('-fs', "--few_shot", type=int, default=0)
+    benchmark = parser.add_argument_group("Federated benchmark")
+    benchmark.add_argument("--seed", type=int, default=42)
+    benchmark.add_argument("-atk", "--attack_type", default="none",
+                           choices=["none", "simple", "scaled", "dba"])
+    benchmark.add_argument("-mr", "--malicious_ratio", type=float, default=0.4)
+    benchmark.add_argument("-pr", "--poison_rate", type=float, default=0.5)
+    benchmark.add_argument("-tl", "--target_label", type=int, default=0)
+    benchmark.add_argument("-sf", "--scale_factor", type=float, default=5.0)
+    benchmark.add_argument("--attack_start_round", type=int, default=0)
+    benchmark.add_argument("--attack_end_round", type=int, default=50)
+    benchmark.add_argument("-def", "--defense_type", default="fedavg",
+                           choices=["fedavg", "median", "trimmed_mean", "multikrum", "weak_dp"])
+    benchmark.add_argument("-trim", "--trim_k", type=int, default=2)
+    benchmark.add_argument("-clip", "--clip_norm", type=float, default=2.0)
+    benchmark.add_argument("-sigma", "--noise_std", type=float, default=0.01)
+
     # practical
     parser.add_argument('-cdr', "--client_drop_rate", type=float, default=0.0,
                         help="Rate for clients that train but drop out")
@@ -502,6 +523,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     os.environ["CUDA_VISIBLE_DEVICES"] = args.device_id
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
 
     if args.device == "cuda" and not torch.cuda.is_available():
         print("\ncuda is not avaiable.\n")
