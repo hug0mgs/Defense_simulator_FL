@@ -186,6 +186,11 @@ class Server(object):
             with h5py.File(file_path, 'w') as hf:
                 hf.attrs['global_rounds'] = self.global_rounds
                 hf.attrs['eval_gap'] = self.eval_gap
+                hf.attrs['round_convention'] = getattr(self, 'round_convention', 'legacy_pre_training')
+                if hasattr(self, 'completed_rounds'):
+                    hf.attrs['completed_rounds'] = self.completed_rounds
+                if hasattr(self, 'evaluation_rounds'):
+                    hf.create_dataset('evaluation_rounds', data=self.evaluation_rounds)
                 hf.create_dataset('rs_test_acc', data=self.rs_test_acc)
                 hf.create_dataset('rs_test_auc', data=self.rs_test_auc)
                 hf.create_dataset('rs_train_loss', data=self.rs_train_loss)

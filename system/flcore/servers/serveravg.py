@@ -19,21 +19,27 @@ class FedAvg(Server):
         # self.load_model()
         self.Budget = []
         self.experiment_csv = initialize_experiment_csv(args)
+        self.completed_rounds = 0
+        self.evaluation_rounds = []
+        self.round_convention = "post_aggregation_v1"
 
+    def evaluate_round(self, round_id):
+        # A avaliação nativa consulta os clientes: sincronizar o modelo agregado.
+        self.send_models()
+        print(f"\n-------------Round number: {round_id}-------------")
+        print("\nEvaluate global model")
+        self.evaluate()
+        self.evaluation_rounds.append(round_id)
+        if self.experiment_csv is not None:
+            asr = self.evaluate_backdoor()
+            record_experiment_metrics(self.experiment_csv, round_id, self.rs_test_acc[-1], asr)
 
     def train(self):
-        for i in range(self.global_rounds+1):
+        self.evaluate_round(0)
+        for i in range(self.global_rounds):
             s_t = time.time()
             self.selected_clients = self.select_clients()
             self.send_models()
-
-            if i%self.eval_gap == 0:
-                print(f"\n-------------Round number: {i}-------------")
-                print("\nEvaluate global model")
-                self.evaluate()
-                if self.experiment_csv is not None:
-                    asr = self.evaluate_backdoor()
-                    record_experiment_metrics(self.experiment_csv, i, self.rs_test_acc[-1], asr)
 
             for client in self.selected_clients:
                 client.current_round = i
@@ -48,6 +54,9 @@ class FedAvg(Server):
             if self.dlg_eval and i%self.dlg_gap == 0:
                 self.call_dlg(i)
             self.aggregate_parameters()
+            self.completed_rounds = i + 1
+            if self.completed_rounds % self.eval_gap == 0 or self.completed_rounds == self.global_rounds:
+                self.evaluate_round(self.completed_rounds)
 
             self.Budget.append(time.time() - s_t)
             print('-'*25, 'time cost', '-'*25, self.Budget[-1])
@@ -60,7 +69,8 @@ class FedAvg(Server):
         #     self.rs_train_acc), min(self.rs_train_loss))
         print(max(self.rs_test_acc))
         print("\nAverage time cost per round.")
-        print(sum(self.Budget[1:])/len(self.Budget[1:]))
+        measured = self.Budget[1:] or self.Budget
+        print(sum(measured) / len(measured) if measured else 0.0)
 
         self.save_results()
         self.save_global_model()
