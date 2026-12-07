@@ -1,5 +1,59 @@
 """Executa as simulações selecionadas; --dry-run apenas lista os comandos."""
 
+# GUIA DO ESTUDO EM OUTRA MÁQUINA — POWERSHELL
+# ==========================================
+# Primeiro publique a develop no remoto, quando desejar: git push origin develop
+# Na outra máquina (substitua <URL_DO_REPOSITORIO>), sem copiar a .venv:
+#   git clone --branch develop <URL_DO_REPOSITORIO>
+#   cd Defense_simulator_FL
+# Se já clonou, use git switch develop e git pull --ff-only origin develop.
+# Na raiz do projeto:
+#   python -m venv .venv
+#   .\.venv\Scripts\python.exe -m pip install --upgrade pip
+#   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+#   .\.venv\Scripts\python.exe -m pip check
+# Gerar somente a partição necessária (download automático do CIFAR-10):
+#   cd dataset
+#   ..\.venv\Scripts\python.exe generate_Cifar10.py noniid - dir --alpha 0.1 --num-clients 20 --seed 42 --output-dir Cifar10_dir01
+#   cd ..\system
+# Conferir as 15 combinações SEM treinar:
+#   ..\.venv\Scripts\python.exe run_experiments.py --part 0.1 --atk attacks --rounds 20 --num-clients 20 --seed 42 --diagnostics --dry-run
+# Iniciar os treinos NA OUTRA MÁQUINA (o terminal aponta a pasta matrix_...):
+#   ..\.venv\Scripts\python.exe run_experiments.py --part 0.1 --atk attacks --rounds 20 --num-clients 20 --seed 42 --diagnostics --device cpu
+# Gerar os 21 gráficos separados (42 arquivos PNG/PDF):
+#   ..\.venv\Scripts\python.exe ..\plot\analyze_results.py --input-dir ..\results\matrix_EXEMPLO --plots comparison diagnostics
+# --last-n 5 personaliza as tabelas para as últimas cinco rodadas; as curvas
+# continuam mostrando todas. --rounds na análise sobrescreve a leitura HDF5/
+# manifesto. Sem metadados suficientes, informe esse argumento explicitamente.
+# No Linux, criar com python3 -m venv .venv; usar .venv/bin/python na raiz e
+# ../.venv/bin/python em dataset/ e system/; usar / nos caminhos acima.
+# Também pode executar bash run_experiments.sh com os mesmos argumentos.
+# CUDA exige instalação compatível na máquina de destino; CPU é o padrão.
+#
+# LISTA DAS 15 SIMULAÇÕES (α=0.1, 20 clientes, 20 rodadas, seed 42):
+# 01 simple/fedavg       02 simple/median       03 simple/trimmed_mean
+# 04 simple/multikrum    05 simple/weak_dp
+# 06 scaled/fedavg       07 scaled/median       08 scaled/trimmed_mean
+# 09 scaled/multikrum    10 scaled/weak_dp
+# 11 dba/fedavg          12 dba/median          13 dba/trimmed_mean
+# 14 dba/multikrum       15 dba/weak_dp
+# São execuções independentes; none não participa deste estudo. Uma semente
+# é um estudo inicial: não permite estimar variação entre execuções.
+#
+# DIAGNÓSTICOS (sempre observacionais, sem fornecer rótulos à defesa):
+# MultiKrum: descartados de cada grupo / recebidos daquele grupo.
+# Trimmed Mean: coordenadas descartadas / coordenadas recebidas daquele grupo.
+# Mediana: coordenadas escolhidas de cada grupo / total de parâmetros do modelo.
+# Weak DP: média de 1 - fator de recorte em cada grupo, antes do ruído.
+# FedAvg: ASR individual como referência sem filtragem.
+# Somente MultiKrum exclui clientes; não interpretar os demais como detectores.
+# Grupos vazios não viram zero. Empates da mediana registram o índice retornado
+# pelo PyTorch, sem atribuir influência causal exclusiva a esse cliente.
+# Cada ataque tem MTA/ASR com cinco curvas e cinco diagnósticos individuais.
+# defense_diagnostics.csv fica na simulação; diagnostics_summary.csv em summary/.
+# Legado sem diagnósticos mantém MTA/ASR e informa o diagnóstico ausente.
+# CSVs parciais ficam fora da tabela final. Consulte validation_report.md.
+#
 # GUIA DE EXECUÇÃO
 # ===============
 # Execute os exemplos abaixo a partir de Defense_simulator_FL/system/.
@@ -16,7 +70,7 @@
 #
 # 2. ESCOLHER AS COMBINAÇÕES
 # --part: all (padrão), iid, 0.5 ou 0.1. Use 0.5/0.1, não .5/.1.
-# --atk:  all (padrão), none, simple, scaled ou dba.
+# --atk:  all (padrão), attacks (simple/scaled/dba), none, simple, scaled ou dba.
 # --def:  all (padrão), fedavg, median, trimmed_mean, multikrum ou weak_dp.
 # Os filtros são independentes e podem ser combinados:
 #   & ..\.venv\Scripts\python.exe run_experiments.py --part iid --dry-run
@@ -39,13 +93,17 @@
 # Ex.: --attack-end-round 25 permite estudar persistência após cessar o ataque.
 # Mantenha janela e hiperparâmetros iguais ao comparar ataques/defesas.
 #
-# 4. PROTOCOLO FIXO
-# 20 rodadas nominais; 10 clientes; participação 1.0; 2 épocas locais; taxa de
+# 4. PROTOCOLO CONFIGURÁVEL
+# --rounds 20 e --num-clients 10 são os padrões; --diagnostics ativa o registro.
+# O estudo acima usa explicitamente 20 clientes. Participação 1.0; 2 épocas locais; taxa de
 # aprendizado 0.01; lote 32; CNN/FedAvg; avaliação a cada rodada; uma execução.
 # Proporção maliciosa 0.4; envenenamento 0.5; alvo 0; escala 5.0; trim_k=2;
 # clip_norm=2.0; noise_std=0.01. Para alterar esses valores fixos, veja build_command.
-# O laço nativo avalia antes do treino, de 0 a 20 inclusive: a linha r representa
-# o modelo após r agregações. A atualização após a última avaliação não está no CSV.
+# O laço avalia o modelo inicial em 0 e o modelo global sincronizado após cada
+# agregação, de 1 até --rounds. Não há treino extra após a última avaliação.
+# attack_round usa índice 0; o diagnóstico dessa atualização fica em round=1.
+# Manifestos novos registram round_convention=post_aggregation_v1; resultados
+# antigos não são reescritos e tinham uma agregação extra sem avaliação final.
 #
 # 5. RESULTADOS E CONTROLE
 # Cada combinação cria results/sim_<dataUTC>_<dataset>_<ataque>_<defesa>_seed<N>/
@@ -73,7 +131,7 @@
 # Curvas: um arquivo MTA e outro ASR para cada dataset/ataque/defesa.
 # Barras e mapas de calor também separam MTA/ASR; tradeoff relaciona as métricas.
 # Textos, eixos, limites e fontes: bloco PERSONALIZAÇÃO em analyze_results.py.
-# --plots aceita curves, bars, heatmaps e tradeoff, separados por espaços:
+# --plots aceita curves, bars, heatmaps, tradeoff, comparison e diagnostics:
 #   & ..\.venv\Scripts\python.exe ..\plot\analyze_results.py --input-dir ..\results\matrix_EXEMPLO --plots curves heatmaps
 # curves: evolução de MTA/ASR por rodada; bars: médias finais e desvio temporal;
 # heatmaps: ataque x defesa; tradeoff: ASR no eixo X e MTA no Y (preferível alto
@@ -115,10 +173,10 @@ DEFENSES = ("fedavg", "median", "trimmed_mean", "multikrum", "weak_dp")
 
 def experiment_matrix(part="all", attack="all", defense="all"):
     """Filtra a matriz; uma defesa explícita também permite baseline com ela."""
-    if part not in ("all", *PARTITIONS) or attack not in ("all", *ATTACKS) or defense not in ("all", *DEFENSES):
+    if part not in ("all", *PARTITIONS) or attack not in ("all", "attacks", *ATTACKS) or defense not in ("all", *DEFENSES):
         raise ValueError("Filtro de partição, ataque ou defesa inválido.")
     datasets = DATASETS if part == "all" else (PARTITIONS[part],)
-    attacks = ATTACKS if attack == "all" else (attack,)
+    attacks = ATTACKS if attack == "all" else ATTACKS[1:] if attack == "attacks" else (attack,)
     defenses = DEFENSES if defense == "all" else (defense,)
     return [(d, a, f) for d in datasets for a in attacks for f in defenses
             if a != "none" or defense != "all" or f in ("fedavg", "weak_dp")]
@@ -131,7 +189,8 @@ def selected_matrix(args):
 def build_command(dataset, attack, defense, args, goal="matrix", output_dir=None):
     command = [
         sys.executable, "-u", "main.py", "-data", dataset, "-atk", attack,
-        "-def", defense, "-gr", "20", "-nc", "10", "-jr", "1.0",
+        "-def", defense, "-gr", str(getattr(args, 'rounds', 20)),
+        "-nc", str(getattr(args, 'num_clients', 10)), "-jr", "1.0",
         "-ls", "2", "-lr", "0.01", "-lbs", "32", "-m", "CNN",
         "-algo", "FedAvg", "-dev", args.device, "--seed", str(args.seed),
         "-eg", "1", "-t", "1", "-go", goal,
@@ -142,6 +201,8 @@ def build_command(dataset, attack, defense, args, goal="matrix", output_dir=None
     ]
     if output_dir is not None:
         command += ["--output-dir", str(output_dir)]
+    if getattr(args, 'diagnostics', False):
+        command.append('--diagnostics')
     return command
 
 
@@ -156,6 +217,8 @@ def preflight(args):
         config = json.loads((directory / "config.json").read_text())
         if config["num_clients"] != 20:
             raise ValueError(f"A partição {dataset} não possui 20 clientes.")
+        if getattr(args, 'num_clients', 10) > config['num_clients']:
+            raise ValueError(f"Clientes solicitados excedem a partição {dataset}.")
     if args.device == "cuda":
         import torch
         if not torch.cuda.is_available():
@@ -169,8 +232,9 @@ def execute_matrix(args):
     output = ROOT / "results" / f"matrix_{stamp}"
     output.mkdir(parents=True, exist_ok=False)
     manifest = {
-        "layout_version": 3, "created_utc": stamp, "seed": args.seed, "device": args.device,
-        "global_rounds": 20, "num_clients": 10,
+        "layout_version": 4, "created_utc": stamp, "seed": args.seed, "device": args.device,
+        "global_rounds": getattr(args, 'rounds', 20), "num_clients": getattr(args, 'num_clients', 10),
+        "diagnostics": getattr(args, 'diagnostics', False), "round_convention": "post_aggregation_v1",
         "sanity_confirmed_by_operator": getattr(args, "sanity_checked", False),
         "filters": {"part": getattr(args, "part", "all"), "attack": getattr(args, "attack", "all"), "defense": getattr(args, "defense", "all")},
         "planned_experiments": [dict(dataset=d, attack=a, defense=f) for d, a, f in matrix],
@@ -237,13 +301,21 @@ def main(argv=None):
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--part", choices=("all", *PARTITIONS), default="all", help="Partição: iid, 0.5 ou 0.1; padrão: all (todas).")
-    parser.add_argument("--atk", dest="attack", choices=("all", *ATTACKS), default="all", help="Seleciona um ataque; padrão: all (todos). none é a baseline sem ataque.")
+    parser.add_argument("--atk", dest="attack", choices=("all", "attacks", *ATTACKS), default="all", help="all inclui baselines; attacks seleciona simple, scaled e dba; ou escolha um ataque.")
+    parser.add_argument('--rounds', type=int, default=20, help='Total de agregações por simulação (padrão: 20; mínimo: 2).')
+    parser.add_argument('--num-clients', type=int, default=10, help='Clientes utilizados da partição de 20 clientes (padrão: 10).')
+    parser.add_argument('--diagnostics', action='store_true', help='Grava decisões das defesas por cliente e rodada na pasta individual.')
     parser.add_argument("--def", dest="defense", choices=("all", *DEFENSES), default="all", help="Seleciona uma defesa; padrão: all (todas).")
     parser.add_argument("--attack-start-round", type=int, default=0)
     parser.add_argument("--attack-end-round", type=int, default=50)
     args = parser.parse_args(argv)
-    if not 0 <= args.attack_start_round <= args.attack_end_round <= 50:
-        parser.error("A janela de ataque deve satisfazer 0 <= início <= fim <= 50.")
+    if not 0 <= args.attack_start_round <= args.attack_end_round:
+        parser.error("A janela de ataque deve satisfazer 0 <= início <= fim.")
+    if args.rounds < 2 or not 1 <= args.num_clients <= 20:
+        parser.error('--rounds deve ser pelo menos 2; --num-clients deve estar entre 1 e 20.')
+    selected_defenses = {defense for _, _, defense in selected_matrix(args)}
+    if ('trimmed_mean' in selected_defenses and args.num_clients <= 4) or ('multikrum' in selected_defenses and args.num_clients < 2):
+        parser.error('Clientes insuficientes: Trimmed Mean com trim_k=2 exige mais de 4; MultiKrum exige pelo menos 2.')
     if args.dry_run:
         matrix = selected_matrix(args)
         noun = "combinação" if len(matrix) == 1 else "combinações"

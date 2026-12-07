@@ -11,7 +11,7 @@
 #
 # 2. Filtros combináveis; todos têm padrão all:
 #   --part all|iid|0.5|0.1  (não aceita .5/.1)
-#   --atk  all|none|simple|scaled|dba
+#   --atk  all|attacks|none|simple|scaled|dba
 #   --def  all|fedavg|median|trimmed_mean|multikrum|weak_dp
 # Sem filtros: 51 combinações. Só --part iid: 17. Os três filtros: uma.
 # Com --def all, none usa apenas fedavg/weak_dp; defesa explícita é respeitada.
@@ -49,6 +49,21 @@
 # O desvio padrão é entre rodadas, não entre sementes.
 # Curvas parciais exigem --include-partial-curves e não entram na tabela final.
 # Mais detalhes estão no guia comentado de run_experiments.py.
+#
+# 6. Estudo α=0.1: 15 simulações independentes, 20 clientes, 20 rodadas, seed 42.
+# Prepare na raiz: python -m venv .venv; instale requirements.txt com o Python
+# da .venv. Em dataset/, gere Cifar10_dir01 com --alpha 0.1 --num-clients 20
+# --seed 42 (comando completo no início de run_experiments.py).
+# Em system/, confira sem treinar:
+#   .\run_experiments.ps1 --part 0.1 --atk attacks --rounds 20 --num-clients 20 --seed 42 --diagnostics --dry-run
+# Para iniciar na máquina de destino, retire --dry-run. A agregação ocorre
+# exatamente --rounds vezes; avaliação 0 é inicial, 1–N são posteriores à agregação.
+# Depois substitua matrix_EXEMPLO pelo caminho informado pelo executor:
+#   & ..\.venv\Scripts\python.exe ..\plot\analyze_results.py --input-dir ..\results\matrix_EXEMPLO --plots comparison diagnostics
+# Produz 21 gráficos em PNG/PDF: seis comparativos MTA/ASR e 15 diagnósticos.
+# Só MultiKrum exclui clientes. Mediana/Trimmed Mean/Weak DP mostram decisões
+# próprias; FedAvg mostra ASR. Ausência de diagnóstico não impede MTA/ASR.
+# A lista das 15 simulações e o roteiro completo estão em run_experiments.py.
 $ErrorActionPreference = 'Stop'
 $pythonBin = Join-Path $PSScriptRoot '..\.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $pythonBin)) {

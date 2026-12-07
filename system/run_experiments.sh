@@ -12,7 +12,7 @@
 #
 # 2. Filtros combináveis; todos têm padrão all:
 #   --part all|iid|0.5|0.1  (não aceita .5/.1)
-#   --atk  all|none|simple|scaled|dba
+#   --atk  all|attacks|none|simple|scaled|dba
 #   --def  all|fedavg|median|trimmed_mean|multikrum|weak_dp
 # Sem filtros: 51 combinações. Só --part iid: 17. Os três filtros: uma.
 # Com --def all, none usa apenas fedavg/weak_dp; defesa explícita é respeitada.
@@ -52,6 +52,21 @@
 # O desvio padrão é entre rodadas, não entre sementes. Curvas parciais exigem
 # --include-partial-curves e não entram na tabela final. Mais detalhes de métricas,
 # parâmetros e dependências estão no guia comentado de run_experiments.py.
+#
+# 6. Estudo α=0.1: 15 simulações independentes, 20 clientes, 20 rodadas, seed 42.
+# Na raiz: python3 -m venv .venv
+#   .venv/bin/python -m pip install -r requirements.txt
+# Em dataset/: ../.venv/bin/python generate_Cifar10.py noniid - dir --alpha 0.1 --num-clients 20 --seed 42 --output-dir Cifar10_dir01
+# Em system/, conferir sem treino:
+#   bash run_experiments.sh --part 0.1 --atk attacks --rounds 20 --num-clients 20 --seed 42 --diagnostics --dry-run
+# Na máquina de destino, retirar --dry-run para iniciar. Avalia o modelo inicial
+# em 0 e os modelos após cada agregação em 1–N, sem agregação extra.
+# Depois substituir matrix_EXEMPLO pelo caminho informado:
+#   ../.venv/bin/python ../plot/analyze_results.py --input-dir ../results/matrix_EXEMPLO --plots comparison diagnostics
+# São 21 gráficos PNG/PDF: seis comparativos e 15 diagnósticos. Apenas MultiKrum
+# exclui clientes; os outros diagnósticos descrevem suas próprias decisões.
+# Sem diagnósticos legados, MTA/ASR continuam disponíveis. A lista das 15
+# simulações e o roteiro completo estão no início de run_experiments.py.
 set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -n "${PYTHON_BIN:-}" ]]; then
