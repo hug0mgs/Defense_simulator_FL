@@ -10,6 +10,7 @@ from utils.dlg import DLG
 from attacks import evaluate_backdoor as evaluate_backdoor_model
 from defenses import aggregate_with_defense
 from utils.experiment_paths import prepare_output_directory
+from utils.defense_diagnostics import record_defense_diagnostics
 
 
 class Server(object):
@@ -140,10 +141,14 @@ class Server(object):
             self.uploaded_weights[i] = w / tot_samples
 
     def aggregate_parameters(self):
+        diagnostics = {} if getattr(self, 'diagnostics_csv', None) is not None else None
         aggregate_with_defense(
             self.args.defense_type, self.global_model,
-            self.uploaded_models, self.uploaded_weights, self.args
+            self.uploaded_models, self.uploaded_weights, self.args, diagnostics=diagnostics
         )
+        if diagnostics is not None:
+            record_defense_diagnostics(self.diagnostics_csv, self.args, self.current_round,
+                                       self.uploaded_ids, diagnostics)
 
     def evaluate_backdoor(self):
         return evaluate_backdoor_model(

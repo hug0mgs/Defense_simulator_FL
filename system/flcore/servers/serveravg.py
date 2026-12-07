@@ -3,6 +3,7 @@ from flcore.clients.clientavg import clientAVG
 from flcore.servers.serverbase import Server
 from threading import Thread
 from utils.benchmark_utils import initialize_experiment_csv, record_experiment_metrics
+from utils.defense_diagnostics import initialize_diagnostics
 
 
 class FedAvg(Server):
@@ -19,6 +20,7 @@ class FedAvg(Server):
         # self.load_model()
         self.Budget = []
         self.experiment_csv = initialize_experiment_csv(args)
+        self.diagnostics_csv = initialize_diagnostics(args)
         self.completed_rounds = 0
         self.evaluation_rounds = []
         self.round_convention = "post_aggregation_v1"
@@ -37,6 +39,7 @@ class FedAvg(Server):
     def train(self):
         self.evaluate_round(0)
         for i in range(self.global_rounds):
+            self.current_round = i
             s_t = time.time()
             self.selected_clients = self.select_clients()
             self.send_models()

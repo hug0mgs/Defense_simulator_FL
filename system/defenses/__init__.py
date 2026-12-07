@@ -21,7 +21,7 @@ _AGGREGATORS = {
 }
 
 
-def aggregate_with_defense(defense_type, global_model, uploaded_models, uploaded_weights, args):
+def aggregate_with_defense(defense_type, global_model, uploaded_models, uploaded_weights, args, diagnostics=None):
     """Atualiza global_model in-place e o retorna para uso opcional pelo chamador.
 
     Os cálculos são puros e os modelos dos clientes nunca são alterados. Apenas
@@ -30,8 +30,10 @@ def aggregate_with_defense(defense_type, global_model, uploaded_models, uploaded
     """
     if defense_type not in _AGGREGATORS:
         raise ValueError(f"Defesa desconhecida: {defense_type}")
+    if diagnostics is not None:
+        diagnostics.clear()
     result = _AGGREGATORS[defense_type](
-        global_model, uploaded_models, uploaded_weights, args
+        global_model, uploaded_models, uploaded_weights, args, diagnostics=diagnostics
     )
     buffer_pairs = []
     if defense_type == "fedavg":

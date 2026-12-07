@@ -7,7 +7,7 @@ import torch
 from .aggregators import _parameter_vectors
 
 
-def aggregate_weak_dp(global_model, uploaded_models, uploaded_weights, args):
+def aggregate_weak_dp(global_model, uploaded_models, uploaded_weights, args, diagnostics=None):
     """Retorna parâmetros globais + média de deltas recortados + ruído.
 
     O recorte considera todos os parâmetros juntos, por cliente. noise_std é o
@@ -22,7 +22,10 @@ def aggregate_weak_dp(global_model, uploaded_models, uploaded_weights, args):
     base, vectors = _parameter_vectors(global_model, uploaded_models)
     deltas = vectors - base
     norms = torch.linalg.vector_norm(deltas, ord=2, dim=1, keepdim=True)
-    clipped = deltas * (clip_norm / norms.clamp_min(clip_norm))
+    factors = clip_norm / norms.clamp_min(clip_norm)
+    clipped = deltas * factors
+    if diagnostics is not None:
+        diagnostics.update(num_parameters=vectors.shape[1], clip_factor=factors.flatten().tolist())
     mean_delta = clipped.mean(dim=0)
     if noise_std:
         mean_delta = mean_delta + torch.randn_like(mean_delta) * noise_std

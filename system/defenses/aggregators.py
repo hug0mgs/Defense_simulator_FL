@@ -29,7 +29,7 @@ def _parameter_vectors(global_model, uploaded_models):
     return base, torch.stack(vectors)
 
 
-def aggregate_fedavg(global_model, uploaded_models, uploaded_weights, args):
+def aggregate_fedavg(global_model, uploaded_models, uploaded_weights, args, diagnostics=None):
     """Média ponderada com os pesos já normalizados pelo PFLlib."""
     _, vectors = _parameter_vectors(global_model, uploaded_models)
     if len(uploaded_weights) != len(uploaded_models):
@@ -42,27 +42,37 @@ def aggregate_fedavg(global_model, uploaded_models, uploaded_weights, args):
     result = torch.zeros_like(vectors[0])
     for weight, vector in zip(weights, vectors):
         result.add_(vector * weight)
+    if diagnostics is not None:
+        diagnostics['num_parameters'] = vectors.shape[1]
     return result
 
 
-def aggregate_median(global_model, uploaded_models, uploaded_weights, args):
+def aggregate_median(global_model, uploaded_models, uploaded_weights, args, diagnostics=None):
     """Mediana por coordenada; com n par, usa a menor mediana do torch.median."""
     _, vectors = _parameter_vectors(global_model, uploaded_models)
-    return torch.median(vectors, dim=0).values
+    median = torch.median(vectors, dim=0)
+    if diagnostics is not None:
+        diagnostics.update(num_parameters=vectors.shape[1], median_coordinates=
+                           torch.bincount(median.indices, minlength=len(vectors)).tolist())
+    return median.values
 
 
-def aggregate_trimmed_mean(global_model, uploaded_models, uploaded_weights, args):
+def aggregate_trimmed_mean(global_model, uploaded_models, uploaded_weights, args, diagnostics=None):
     """Descarta trim_k valores de cada extremo por coordenada e tira a média."""
     _, vectors = _parameter_vectors(global_model, uploaded_models)
     k = args.trim_k
     n = len(uploaded_models)
     if not isinstance(k, int) or k < 0 or 2 * k >= n:
         raise ValueError("trim_k deve ser inteiro, não negativo e satisfazer 2 * trim_k < n.")
-    ordered = torch.sort(vectors, dim=0).values
-    return ordered[k:n - k].mean(dim=0)
+    ordered = torch.sort(vectors, dim=0)
+    if diagnostics is not None:
+        removed = torch.cat((ordered.indices[:k], ordered.indices[n-k:]), dim=0)
+        diagnostics.update(num_parameters=vectors.shape[1], discarded_coordinates=
+                           torch.bincount(removed.flatten(), minlength=n).tolist())
+    return ordered.values[k:n - k].mean(dim=0)
 
 
-def aggregate_multikrum(global_model, uploaded_models, uploaded_weights, args):
+def aggregate_multikrum(global_model, uploaded_models, uploaded_weights, args, diagnostics=None):
     """Variante do plano: n-f-2 vizinhos e igual número de modelos selecionados.
 
     Exclui o próprio cliente dos vizinhos. Empates favorecem a ordem de upload.
@@ -81,4 +91,8 @@ def aggregate_multikrum(global_model, uploaded_models, uploaded_weights, args):
     distances.fill_diagonal_(float("inf"))
     scores = torch.topk(distances, k=m_select, dim=1, largest=False).values.sum(dim=1)
     selected = torch.argsort(scores, stable=True)[:m_select]
+    if diagnostics is not None:
+        kept = torch.zeros(n, dtype=torch.bool, device=vectors.device)
+        kept[selected] = True
+        diagnostics.update(num_parameters=vectors.shape[1], selected=kept.tolist())
     return vectors[selected].mean(dim=0)

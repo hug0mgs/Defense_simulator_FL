@@ -437,6 +437,8 @@ if __name__ == "__main__":
     parser.add_argument('-ml', "--max_len", type=int, default=200)
     parser.add_argument('-fs', "--few_shot", type=int, default=0)
     benchmark = parser.add_argument_group("Federated benchmark")
+    benchmark.add_argument('--diagnostics', action='store_true',
+                           help='Registra decisões das defesas por cliente/rodada no FedAvg.')
     benchmark.add_argument("--seed", type=int, default=42)
     benchmark.add_argument("-atk", "--attack_type", default="none",
                            choices=["none", "simple", "scaled", "dba"])
@@ -521,6 +523,10 @@ if __name__ == "__main__":
 
 
     args = parser.parse_args()
+    if args.diagnostics and args.algorithm != 'FedAvg':
+        parser.error('--diagnostics é suportado pelo fluxo FedAvg do benchmark.')
+    if args.global_rounds < 1 or args.eval_gap < 1:
+        parser.error('global_rounds e eval_gap devem ser positivos.')
 
     os.environ["CUDA_VISIBLE_DEVICES"] = args.device_id
 
