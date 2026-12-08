@@ -10,6 +10,7 @@ import h5py
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 import numpy as np
 import pandas as pd
 
@@ -23,13 +24,13 @@ PLOT_ROOT = Path(__file__).resolve().parent
 
 # ============================================================================
 # PERSONALIZAÇÃO DOS GRÁFICOS — edite este bloco para mudar textos e aparência.
-# Os CSVs usam 0–1; todos os valores exibidos nos gráficos estão em porcentagem.
+# MTA e ASR usam 0–1 nos CSVs e porcentagem nos gráficos.
 # ============================================================================
 # LABELS: nomes exibidos nos títulos, legendas e categorias.
-LABELS = {"Cifar10_iid": "IID", "Cifar10_dir05": "Dirichlet α=0.5", "Cifar10_dir01": "Dirichlet α=0.1"}
-METRIC_LABELS = {"mta": "MTA (%)", "asr": "ASR (%)"}
+LABELS = {"Cifar10_iid": "IID", "Cifar10_dir05": "α=0.5", "Cifar10_dir01": "α=0.1"}
+METRIC_LABELS = {"mta": "Acurácia (%)", "asr": "Taxa de Sucesso do Ataque (%)"}
 DEFENSE_LABELS = dict(zip(DEFENSES, ("FedAvg", "Mediana", "Trimmed Mean", "Multi-Krum", "Weak DP")))
-ATTACK_LABELS = dict(zip(ATTACKS, ("Sem ataque", "Simple", "Scaled", "DBA")))
+ATTACK_LABELS = dict(zip(ATTACKS, ("Sem ataque", "Backdoor Simples", "Backdoor com Escalonamento", "Backdoor Distribuído")))
 # EIXO X: textos por tipo de gráfico.
 X_LABELS = {"curves": "Rodada", "comparison": "Rodada", "diagnostics": "Rodada",
             "bars": "Defesa", "heatmaps": "Defesa",
@@ -43,8 +44,9 @@ BAR_Y_LIMITS = (0, 105)
 TRADEOFF_LIMITS = (-3, 103)
 # TÍTULOS: campos entre chaves são preenchidos automaticamente.
 TITLES = {
-    "comparison": "{dataset} · {attack} · {metric} · {count}/5 defesas{partial}",
-    "diagnostics": "{dataset} · {attack} · {defense}\n{detail}{partial}",
+    "comparison": "{attack}",
+    "diagnostics": "{attack} em {defense}",
+    "diagnostics_fedavg": "{attack}",
     "curves": "{dataset} · {attack} · {defense} · {metric}{partial}",
     "bars": "{dataset} · {attack} · {metric} · rodadas {window} (DP temporal)",
     "heatmaps": "{dataset} · {metric} · rodadas {window} · — = sem resultado",
@@ -63,11 +65,11 @@ COLORS = dict(zip(DEFENSES, ("#2166ac", "#d6604d", "#4d9221", "#762a83", "#e0821
 GROUP_LABELS = {1: "Maliciosos", 0: "Honestos"}
 GROUP_COLORS = {1: "#d6604d", 0: "#2166ac"}
 DIAGNOSTIC_LABELS = {
-    "multikrum": ("Exclusão de clientes", "Clientes descartados (%)"),
-    "trimmed_mean": ("Recorte de coordenadas por grupo", "Coordenadas descartadas do grupo (%)"),
-    "median": ("Origem dos valores da mediana", "Participação nas coordenadas agregadas (%)"),
-    "weak_dp": ("Atenuação pelo recorte, antes do ruído", "Atenuação média (%)"),
-    "fedavg": ("ASR de referência, sem filtragem", "ASR (%)"),
+    "multikrum": "Clientes descartados",
+    "trimmed_mean": "Coordenadas descartadas (%)",
+    "median": "Coordenadas agregadas (%)",
+    "weak_dp": "Atenuação média (%)",
+    "fedavg": "Taxa de Sucesso do Ataque (%)",
 }
 # FIM DA PERSONALIZAÇÃO
 # ============================================================================
@@ -164,6 +166,7 @@ def plot_curves(frames, directory, attack_window=None, *, rounds):
                                            partial=" · curva parcial" if partial else "")
             style_axes(ax, X_LABELS["curves"], METRIC_LABELS[metric], title)
             ax.set(ylim=METRIC_Y_LIMITS, xlim=CURVE_X_LIMITS or (0, rounds))
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
             ax.grid(alpha=0.25)
             if attack_window is not None and attack != "none":
                 # Avalia antes do treino: o ataque da rodada r afeta a avaliação r+1.
@@ -175,24 +178,19 @@ def plot_curves(frames, directory, attack_window=None, *, rounds):
             save_figure(fig, directory, f"curves_{dataset}_{attack}_{defense}_{metric}")
 
 
-def shade_attack(ax, window, attack, rounds):
-    if window is not None and attack != 'none' and window[0] + 1 <= rounds:
-        ax.axvspan(window[0] + 1, min(window[1] + 1, rounds), color='gray', alpha=0.12)
-
-
-def plot_comparison(frames, directory, window, rounds):
+def plot_comparison(frames, directory, rounds):
     for dataset, attack in sorted({key[:2] for key in frames}):
         selected = [(d, frames[(dataset, attack, d)]) for d in DEFENSES if (dataset, attack, d) in frames]
         partial = any(set(frame['round']) != set(range(rounds + 1)) for _, frame in selected)
+        title = TITLES['comparison'].format(attack=ATTACK_LABELS[attack])
+        xlabel = X_LABELS['comparison'] + (' (dados parciais)' if partial else '')
         for metric in ('mta', 'asr'):
             fig, ax = plt.subplots(figsize=FIGURE_SIZE)
             for defense, frame in selected:
                 ax.plot(frame['round'], frame[metric] * 100, color=COLORS[defense], label=DEFENSE_LABELS[defense])
-            title = TITLES['comparison'].format(dataset=LABELS[dataset], attack=ATTACK_LABELS[attack],
-                       metric=METRIC_LABELS[metric], count=len(selected), partial=' · parcial' if partial else '')
-            style_axes(ax, X_LABELS['comparison'], METRIC_LABELS[metric], title)
+            style_axes(ax, xlabel, METRIC_LABELS[metric], title)
             ax.set(xlim=CURVE_X_LIMITS or (0, rounds), ylim=METRIC_Y_LIMITS)
-            shade_attack(ax, window, attack, rounds)
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
             ax.grid(alpha=0.25)
             ax.legend(fontsize=LEGEND_FONT_SIZE)
             fig.tight_layout()
@@ -253,7 +251,7 @@ def summarize_diagnostics(frame, key):
     return pd.DataFrame(rows)
 
 
-def plot_diagnostics(frames, summaries, directory, window, rounds):
+def plot_diagnostics(frames, summaries, directory, rounds):
     for key, frame in frames.items():
         dataset, attack, defense = key
         if defense != 'fedavg' and key not in summaries:
@@ -262,17 +260,21 @@ def plot_diagnostics(frames, summaries, directory, window, rounds):
         if defense == 'fedavg':
             ax.plot(frame['round'], frame.asr * 100, color=COLORS[defense], label=DEFENSE_LABELS[defense])
         else:
+            values = summaries[key]
+            column = 'numerator' if defense == 'multikrum' else 'value_percent'
             for malicious, label in GROUP_LABELS.items():
-                values = summaries[key]
                 group = values[values.group == label]
-                ax.plot(group['round'], group.value_percent, color=GROUP_COLORS[malicious], label=label)
-        detail, ylabel = DIAGNOSTIC_LABELS[defense]
+                ax.plot(group['round'], group[column], color=GROUP_COLORS[malicious], label=label)
         partial = set(frame['round']) != set(range(rounds + 1))
-        title = TITLES['diagnostics'].format(dataset=LABELS[dataset], attack=ATTACK_LABELS[attack],
-                    defense=DEFENSE_LABELS[defense], detail=detail, partial=' · parcial' if partial else '')
-        style_axes(ax, X_LABELS['diagnostics'], ylabel, title)
+        title_key = 'diagnostics_fedavg' if defense == 'fedavg' else 'diagnostics'
+        title = TITLES[title_key].format(attack=ATTACK_LABELS[attack], defense=DEFENSE_LABELS[defense])
+        xlabel = X_LABELS['diagnostics'] + (' (dados parciais)' if partial else '')
+        style_axes(ax, xlabel, DIAGNOSTIC_LABELS[defense], title)
         ax.set(xlim=CURVE_X_LIMITS or (0, rounds), ylim=METRIC_Y_LIMITS)
-        shade_attack(ax, window, attack, rounds)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
+        if defense == 'multikrum':
+            ax.set_ylim(0, values['denominator'].max())
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=10, integer=True))
         ax.grid(alpha=0.25)
         ax.legend(fontsize=LEGEND_FONT_SIZE)
         fig.tight_layout()
@@ -479,9 +481,9 @@ def analyze(input_dir, output, plots, include_partial=False, rounds=None, last_n
     if "curves" in plots:
         plot_curves(frames, directory, window, rounds=rounds)
     if 'comparison' in plots:
-        plot_comparison(frames, directory, window, rounds)
+        plot_comparison(frames, directory, rounds)
     if 'diagnostics' in plots:
-        plot_diagnostics(frames, diagnostics, directory, window, rounds)
+        plot_diagnostics(frames, diagnostics, directory, rounds)
     if not summary.empty:
         if "bars" in plots:
             plot_bars(summary, directory)
